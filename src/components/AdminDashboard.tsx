@@ -3,10 +3,13 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import {
+  AlertCircle,
   ArrowLeft,
   CheckCircle2,
   ClipboardList,
   Database,
+  ExternalLink,
+  KeyRound,
   Leaf,
   Lock,
   LogOut,
@@ -20,6 +23,7 @@ import {
   Send,
   Settings,
   Tag,
+  Trash2,
   Upload,
 } from "lucide-react";
 import {
@@ -39,6 +43,16 @@ const STATUS_KEYS: OrderStatus[] = [
   "cancelled",
 ];
 
+interface MailConfigState {
+  activeProvider: "smtp" | "resend" | "none";
+  source: "env" | "admin-config" | "none";
+  smtpUser: string;
+  hasGmailAppPassword: boolean;
+  gmailMask: string;
+  hasResendKey: boolean;
+  resendMask: string;
+}
+
 export function AdminDashboard({
   initialAuthenticated,
 }: {
@@ -53,32 +67,41 @@ export function AdminDashboard({
   const [orders, setOrders] = useState<Order[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [settings, setSettings] = useState<ShopSettings | null>(null);
+  const [mailConfig, setMailConfig] = useState<MailConfigState | null>(null);
   const [storageMode, setStorageMode] = useState<string>("vercel-blob");
-  const [emailChannel, setEmailChannel] = useState<string>("formsubmit");
   const [loading, setLoading] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
-  // Order filters
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState("");
 
-  // Test email state
+  // Mail configuration inputs
+  const [smtpUserInput, setSmtpUserInput] = useState("cdminh410@gmail.com");
+  const [gmailAppPasswordInput, setGmailAppPasswordInput] = useState("");
+  const [resendApiKeyInput, setResendApiKeyInput] = useState("");
+  const [savingMail, setSavingMail] = useState(false);
   const [testingEmail, setTestingEmail] = useState(false);
-  const [testEmailNotice, setTestEmailNotice] = useState<string | null>(null);
+  const [testEmailNotice, setTestEmailNotice] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
+
   const [uploadingIdx, setUploadingIdx] = useState<number | null>(null);
+  const [resendingCode, setResendingCode] = useState<string | null>(null);
 
   const showToast = useCallback((message: string) => {
     setToast(message);
-    window.setTimeout(() => setToast(null), 3200);
+    window.setTimeout(() => setToast(null), 3500);
   }, []);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [ordersRes, catalogRes, settingsRes] = await Promise.all([
+      const [ordersRes, catalogRes, settingsRes, mailRes] = await Promise.all([
         fetch("/api/admin/orders"),
         fetch("/api/admin/catalog"),
         fetch("/api/admin/settings"),
+        fetch("/api/admin/mail-config"),
       ]);
 
       if (ordersRes.status === 401) {
@@ -86,17 +109,22 @@ export function AdminDashboard({
         return;
       }
 
-      const [ordersData, catalogData, settingsData] = await Promise.all([
-        ordersRes.json(),
-        catalogRes.json(),
-        settingsRes.json(),
-      ]);
+      const [ordersData, catalogData, settingsData, mailData] =
+        await Promise.all([
+          ordersRes.json(),
+          catalogRes.json(),
+          settingsRes.json(),
+          mailRes.json(),
+        ]);
 
       setOrders(ordersData.orders || []);
       setStorageMode(ordersData.storageMode || "vercel-blob");
-      setEmailChannel(ordersData.emailChannel || "formsubmit");
       setProducts(catalogData.products || []);
       setSettings(settingsData.settings || null);
+      setMailConfig(mailData);
+      if (mailData?.smtpUser) {
+        setSmtpUserInput(mailData.smtpUser);
+      }
     } catch {
       showToast("Không thể tải dữ liệu quản trị.");
     } finally {
@@ -154,12 +182,63 @@ export function AdminDashboard({
         setOrders((prev) =>
           prev.map((o) => (o.code === code ? data.order : o))
         );
-        showToast(`Đã cập nhật đơn ${code} → ${ORDER_STATUS_LABELS[status].label}`);
+        showToast(
+          `Đã cập nhật đơn ${code} → ${ORDER_STATUS_LABELS[status].label}`
+        );
       } else {
         showToast(data.error || "Không thể cập nhật trạng thái.");
       }
     } catch {
       showToast("Lỗi kết nối khi cập nhật trạng thái.");
+    }
+  }
+
+  async function handleResendOrderEmail(code: string) {
+    setResendingCode(code);
+    try {
+      const res = await fetch(
+        `/api/admin/orders/${encodeURIComponent(code)}`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "resend_email" }),
+        }
+      );
+      const data = await res.json();
+      if (data.order) {
+        setOrders((prev) =>
+          prev.map((o) => (o.code === code ? data.order : o))
+        );
+      }
+      if (data.ok) {
+        showToast(`Đã gửi lại email đơn ${code} thành công ✓`);
+      } else {
+        showToast(
+          data.error || "Chưa gửi được email. Hãy cấu hình Gmail ở tab Cài đặt."
+        );
+      }
+    } catch {
+      showToast("Lỗi kết nối khi gửi lại email.");
+    } finally {
+      setResendingCode(null);
+    }
+  }
+
+  async function handleDeleteOrder(code: string) {
+    if (!window.confirm(`Bạn có chắc muốn xóa hẳn đơn ${code} không?`)) return;
+    try {
+      const res = await fetch(
+        `/api/admin/orders/${encodeURIComponent(code)}`,
+        { method: "DELETE" }
+      );
+      if (res.ok) {
+        setOrders((prev) => prev.filter((o) => o.code !== code));
+        showToast(`Đã xóa đơn ${code}`);
+      } else {
+        showToast("Không thể xóa đơn hàng.");
+      }
+    } catch {
+      showToast("Lỗi kết nối khi xóa đơn.");
     }
   }
 
@@ -259,47 +338,78 @@ export function AdminDashboard({
     }
   }
 
-  async function handleSendTestEmail() {
-    if (!settings?.notificationEmail) return;
+  async function handleSaveMailConfig(sendTestAfter: boolean) {
+    setSavingMail(true);
+    setTestEmailNotice(null);
+    try {
+      const res = await fetch("/api/admin/mail-config", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          smtpUser: smtpUserInput,
+          gmailAppPassword: gmailAppPasswordInput,
+          resendApiKey: resendApiKeyInput,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setTestEmailNotice({
+          ok: false,
+          text: data.error || "Không thể lưu cấu hình email.",
+        });
+        return;
+      }
+
+      setGmailAppPasswordInput("");
+      setResendApiKeyInput("");
+      await loadAll();
+
+      if (sendTestAfter) {
+        await handleSendServerTestEmail();
+      } else {
+        showToast("Đã lưu cấu hình gửi email ✓");
+      }
+    } catch {
+      setTestEmailNotice({
+        ok: false,
+        text: "Lỗi kết nối khi lưu cấu hình email.",
+      });
+    } finally {
+      setSavingMail(false);
+    }
+  }
+
+  async function handleSendServerTestEmail() {
     setTestingEmail(true);
     setTestEmailNotice(null);
     try {
-      const res = await fetch(
-        `https://formsubmit.co/ajax/${encodeURIComponent(settings.notificationEmail)}`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Accept: "application/json",
-          },
-          body: JSON.stringify({
-            _subject: "[Giò Chả Dũng Lý] Email kiểm tra & kích hoạt thông báo đơn hàng",
-            _template: "table",
-            _captcha: "false",
-            "Thông báo":
-              "Đây là email thử nghiệm từ website Giò Chả Dũng Lý. Nếu đây là lần đầu tiên, hãy bấm nút Activate trong email từ FormSubmit để kích hoạt nhận đơn tự động!",
-            "Thời gian kiểm tra": new Date().toLocaleString("vi-VN"),
-          }),
-        }
-      );
-      const data = await res.json().catch(() => ({}));
-      if (res.ok && (data.success === "true" || data.success === true)) {
-        setTestEmailNotice(
-          `Đã gửi email kiểm tra đến ${settings.notificationEmail}! Hãy kiểm tra hộp thư (và mục Quảng cáo/Spam nếu lần đầu) — nếu thấy email xác nhận từ FormSubmit, bấm "Activate Form" 1 lần là xong vĩnh viễn.`
-        );
+      const res = await fetch("/api/admin/mail-config", {
+        method: "POST",
+      });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        setTestEmailNotice({
+          ok: true,
+          text: `Đã gửi email thử nghiệm THÀNH CÔNG tới ${data.targetEmail} qua ${data.channel === "smtp" ? "Gmail SMTP" : "Resend"}! Bạn hãy mở hộp thư đến để kiểm tra ngay nhé.`,
+        });
       } else {
-        setTestEmailNotice(
-          `Phản hồi từ FormSubmit: ${data.message || "Vui lòng kiểm tra hộp thư để xác nhận kích hoạt lần đầu."}`
-        );
+        setTestEmailNotice({
+          ok: false,
+          text:
+            data.error ||
+            "Chưa gửi được email. Vui lòng nhập Mật khẩu ứng dụng Gmail (16 ký tự) ở trên rồi bấm Lưu & Gửi thử.",
+        });
       }
     } catch {
-      setTestEmailNotice("Không thể kết nối FormSubmit lúc này. Vui lòng thử lại.");
+      setTestEmailNotice({
+        ok: false,
+        text: "Lỗi kết nối tới máy chủ gửi email.",
+      });
     } finally {
       setTestingEmail(false);
     }
   }
 
-  // Login screen
   if (!authenticated) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#faf9f6] px-4">
@@ -360,7 +470,6 @@ export function AdminDashboard({
     );
   }
 
-  // Stats
   const activeOrders = orders.filter((o) => o.status !== "cancelled");
   const newCount = orders.filter((o) => o.status === "new").length;
   const totalKg =
@@ -383,9 +492,10 @@ export function AdminDashboard({
     return true;
   });
 
+  const emailReady = mailConfig && mailConfig.activeProvider !== "none";
+
   return (
     <div className="min-h-screen bg-[#faf9f6] text-[#181a18]">
-      {/* Header */}
       <header className="sticky top-0 z-30 border-b border-[#e9e6df] bg-white">
         <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-4 sm:px-6 lg:px-8">
           <div className="flex items-center gap-3">
@@ -444,7 +554,33 @@ export function AdminDashboard({
       )}
 
       <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6 lg:px-8">
-        {/* KPI Row */}
+        {/* Alert if server email not yet configured */}
+        {mailConfig && !emailReady && (
+          <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-5 py-4 text-xs text-amber-900">
+            <div className="flex items-start gap-2.5">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+              <div>
+                <strong className="text-sm">
+                  Chưa kết nối mật khẩu gửi Email tự động!
+                </strong>
+                <p className="mt-0.5 text-amber-800">
+                  Mọi đơn hàng vẫn lưu đủ ở đây, nhưng để nhận email ngay lập
+                  tức về <strong>{settings?.notificationEmail}</strong> (không
+                  bị lỗi dịch vụ miễn phí), bạn chỉ cần nhập Mật khẩu ứng dụng
+                  Google (16 ký tự) trong tab <strong>Cài đặt quán & Email</strong>.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setTab("settings")}
+              className="rounded-xl bg-amber-700 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-800"
+            >
+              Cài đặt Email ngay →
+            </button>
+          </div>
+        )}
+
         <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
           <div className="rounded-2xl border border-[#e9e6df] bg-white p-4">
             <div className="text-xs font-medium text-[#565b56]">
@@ -480,7 +616,6 @@ export function AdminDashboard({
           </div>
         </div>
 
-        {/* Navigation Tabs */}
         <div className="mt-6 flex flex-wrap gap-2 border-b border-[#e9e6df] pb-3">
           {[
             {
@@ -495,7 +630,9 @@ export function AdminDashboard({
             },
             {
               id: "settings",
-              label: "Cài đặt quán & Email",
+              label: emailReady
+                ? "Cài đặt quán & Email ✓"
+                : "Cài đặt quán & Email (!)",
               icon: Settings,
             },
           ].map((t) => (
@@ -515,7 +652,6 @@ export function AdminDashboard({
           ))}
         </div>
 
-        {/* TAB 1: ORDERS */}
         {tab === "orders" && (
           <div className="mt-6 space-y-4">
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -602,10 +738,8 @@ export function AdminDashboard({
                             >
                               <Mail className="h-3 w-3" />
                               {order.emailStatus === "sent"
-                                ? "Email đã gửi"
-                                : order.emailStatus === "needs_activation"
-                                  ? "Cần kích hoạt email 1 lần"
-                                  : "Đã lưu web"}
+                                ? "Đã gửi email"
+                                : "Chưa gửi được email"}
                             </span>
                           </div>
                           <div className="mt-1.5 text-xs text-[#565b56]">
@@ -613,7 +747,7 @@ export function AdminDashboard({
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <a
                             href={`tel:${order.customerPhone.replace(/\D/g, "")}`}
                             className="inline-flex items-center gap-1.5 rounded-xl border border-[#cde3d7] bg-[#eef7f2] px-3 py-2 text-xs font-semibold text-[#154a32] hover:bg-[#dceee4]"
@@ -621,6 +755,21 @@ export function AdminDashboard({
                             <Phone className="h-3.5 w-3.5" />
                             Gọi khách
                           </a>
+                          {order.emailStatus !== "sent" && (
+                            <button
+                              type="button"
+                              disabled={resendingCode === order.code}
+                              onClick={() =>
+                                void handleResendOrderEmail(order.code)
+                              }
+                              className="inline-flex items-center gap-1 rounded-xl border border-[#ddd9d0] bg-white px-3 py-2 text-xs font-semibold text-[#181a18] hover:bg-[#faf9f6] disabled:opacity-60"
+                            >
+                              <Send className="h-3.5 w-3.5 text-[#1b5e3f]" />
+                              {resendingCode === order.code
+                                ? "Đang gửi..."
+                                : "Gửi lại email"}
+                            </button>
+                          )}
                           <select
                             value={order.status}
                             onChange={(e) =>
@@ -638,13 +787,23 @@ export function AdminDashboard({
                               </option>
                             ))}
                           </select>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteOrder(order.code)}
+                            title="Xóa đơn này"
+                            className="inline-flex items-center justify-center rounded-xl border border-[#ece9e2] p-2 text-[#8c918c] hover:border-red-200 hover:bg-red-50 hover:text-red-600"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
                         </div>
                       </div>
 
                       <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-12">
                         <div className="space-y-1.5 text-xs text-[#565b56] md:col-span-5">
                           <div>
-                            <strong className="text-[#181a18]">Khách hàng:</strong>{" "}
+                            <strong className="text-[#181a18]">
+                              Khách hàng:
+                            </strong>{" "}
                             {order.customerName} —{" "}
                             <span className="font-semibold text-[#1b5e3f]">
                               {order.customerPhone}
@@ -655,7 +814,9 @@ export function AdminDashboard({
                             {order.address}
                           </div>
                           <div>
-                            <strong className="text-[#181a18]">Giao hàng:</strong>{" "}
+                            <strong className="text-[#181a18]">
+                              Giao hàng:
+                            </strong>{" "}
                             {DELIVERY_LABELS[order.deliveryMethod]}
                           </div>
                           <div>
@@ -663,7 +824,9 @@ export function AdminDashboard({
                             {PACKAGING_LABELS[order.packaging]}
                           </div>
                           <div>
-                            <strong className="text-[#181a18]">Thời gian nhận:</strong>{" "}
+                            <strong className="text-[#181a18]">
+                              Thời gian nhận:
+                            </strong>{" "}
                             {order.preferredTime}
                           </div>
                           {order.note && (
@@ -722,13 +885,12 @@ export function AdminDashboard({
           </div>
         )}
 
-        {/* TAB 2: CATALOG & PRICES */}
         {tab === "catalog" && (
           <div className="mt-6 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <p className="text-sm text-[#565b56]">
-                Cập nhật giá bán theo cân (VNĐ/kg), mô tả hoặc bật/tắt trạng
-                thái còn hàng. Thay đổi sẽ hiện ngay trên website.
+                Cập nhật giá bán theo cân (VNĐ/kg), mô tả, đổi ảnh thực tế hoặc
+                bật/tắt trạng thái còn hàng. Thay đổi sẽ hiện ngay trên website.
               </p>
               <div className="flex gap-2">
                 <button
@@ -891,12 +1053,11 @@ export function AdminDashboard({
           </div>
         )}
 
-        {/* TAB 3: SETTINGS & EMAIL */}
         {tab === "settings" && settings && (
           <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-12">
             <form
               onSubmit={handleSaveSettings}
-              className="space-y-4 rounded-2xl border border-[#e9e6df] bg-white p-6 lg:col-span-7"
+              className="space-y-4 rounded-2xl border border-[#e9e6df] bg-white p-6 lg:col-span-6"
             >
               <h2 className="text-base font-bold text-[#181a18]">
                 Thông tin cửa hàng & Liên hệ
@@ -918,7 +1079,7 @@ export function AdminDashboard({
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-[#565b56]">
-                    Email nhận thông báo đơn hàng
+                    Email nhận đơn hàng
                   </label>
                   <input
                     type="email"
@@ -1010,80 +1171,169 @@ export function AdminDashboard({
                 className="inline-flex items-center gap-2 rounded-xl bg-[#1b5e3f] px-5 py-3 text-sm font-semibold text-white transition hover:bg-[#154a32]"
               >
                 <Save className="h-4 w-4" />
-                Lưu cài đặt cửa hàng
+                Lưu thông tin cửa hàng
               </button>
             </form>
 
-            {/* Email status & activation helper */}
-            <div className="space-y-4 rounded-2xl border border-[#cde3d7] bg-[#eef7f2]/55 p-6 lg:col-span-5">
-              <div className="flex items-center gap-2.5">
-                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#1b5e3f] text-white">
-                  <Mail className="h-5 w-5" />
-                </div>
-                <div>
-                  <h2 className="text-base font-bold text-[#181a18]">
-                    Thông báo đơn qua Email
-                  </h2>
-                  <div className="text-xs text-[#2c523e]">
-                    Đích nhận: <strong>{settings.notificationEmail}</strong>
+            {/* Direct Reliable Server Email Setup */}
+            <div className="space-y-4 rounded-2xl border border-[#cde3d7] bg-[#eef7f2]/55 p-6 lg:col-span-6">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#1b5e3f] text-white">
+                    <Mail className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <h2 className="text-base font-bold text-[#181a18]">
+                      Gửi Email trực tiếp từ máy chủ
+                    </h2>
+                    <div className="text-xs text-[#2c523e]">
+                      Đích nhận: <strong>{settings.notificationEmail}</strong>
+                    </div>
                   </div>
                 </div>
+                <span
+                  className={`rounded-full px-3 py-1 text-xs font-semibold ${
+                    emailReady
+                      ? "bg-emerald-100 text-emerald-800"
+                      : "bg-amber-100 text-amber-800"
+                  }`}
+                >
+                  {mailConfig?.activeProvider === "smtp" && "Gmail SMTP ✓"}
+                  {mailConfig?.activeProvider === "resend" && "Resend API ✓"}
+                  {(!mailConfig || mailConfig.activeProvider === "none") &&
+                    "Chưa kích hoạt"}
+                </span>
               </div>
 
               <div className="rounded-xl border border-[#dcebe2] bg-white p-4 text-xs leading-relaxed text-[#565b56]">
-                <div>
-                  <strong>Kênh hiện tại:</strong>{" "}
-                  {emailChannel === "resend" && "Resend API (Server-side)"}
-                  {emailChannel === "smtp" && "Gmail SMTP (Server-side)"}
-                  {emailChannel === "formsubmit" &&
-                    "FormSubmit Tự động (Miễn phí, không cần API key)"}
+                <div className="font-bold text-[#181a18]">
+                  Cách nhanh nhất (dùng luôn Gmail của bạn — 100% vào Hộp thư chính):
                 </div>
-                <p className="mt-2">
-                  Với <strong>FormSubmit</strong>, lần gửi đầu tiên hệ thống sẽ
-                  gửi 1 email xác nhận vào hộp thư{" "}
-                  <strong>{settings.notificationEmail}</strong>. Bạn chỉ cần bấm
-                  nút <strong>&ldquo;Activate Form&rdquo;</strong> đúng 1 lần — từ đó về
-                  sau mọi đơn khách đặt đều tự động báo thẳng về Gmail!
-                </p>
+                <ol className="mt-2 list-decimal space-y-1 pl-4">
+                  <li>
+                    Mở{" "}
+                    <a
+                      href="https://myaccount.google.com/apppasswords"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 font-semibold text-[#1b5e3f] underline"
+                    >
+                      Google Mật khẩu ứng dụng (App Passwords)
+                      <ExternalLink className="h-3 w-3" />
+                    </a>{" "}
+                    (bật xác minh 2 bước nếu chưa bật).
+                  </li>
+                  <li>
+                    Đặt tên ứng dụng là <strong>Gio Cha Dung Ly</strong> → bấm{" "}
+                    <strong>Tạo</strong> để nhận mã 16 ký tự (VD:{" "}
+                    <code className="rounded bg-stone-100 px-1">
+                      abcd efgh ijkl mnop
+                    </code>
+                    ).
+                  </li>
+                  <li>
+                    Dán mã 16 ký tự vào ô dưới rồi bấm{" "}
+                    <strong>Lưu &amp; Gửi email thử ngay</strong>.
+                  </li>
+                </ol>
               </div>
 
-              <button
-                type="button"
-                disabled={testingEmail}
-                onClick={() => void handleSendTestEmail()}
-                className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#1b5e3f] px-4 py-3 text-xs font-semibold text-white transition hover:bg-[#154a32] disabled:opacity-60"
-              >
-                <Send className="h-4 w-4" />
-                {testingEmail
-                  ? "Đang gửi email kiểm tra..."
-                  : `Gửi email kích hoạt / thử ngay tới ${settings.notificationEmail}`}
-              </button>
+              <div className="space-y-3 rounded-xl border border-[#dcebe2] bg-white p-4">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#565b56]">
+                    Tài khoản Gmail gửi đi
+                  </label>
+                  <input
+                    type="email"
+                    value={smtpUserInput}
+                    onChange={(e) => setSmtpUserInput(e.target.value)}
+                    placeholder="cdminh410@gmail.com"
+                    className="w-full rounded-xl border border-[#ddd9d0] px-3.5 py-2 text-sm outline-none focus:border-[#1b5e3f]"
+                  />
+                </div>
+
+                <div>
+                  <div className="mb-1 flex items-center justify-between text-xs">
+                    <label className="font-semibold text-[#565b56]">
+                      Mật khẩu ứng dụng Google (16 ký tự)
+                    </label>
+                    {mailConfig?.hasGmailAppPassword && (
+                      <span className="font-mono text-[11px] text-emerald-700">
+                        Đã lưu ({mailConfig.gmailMask})
+                      </span>
+                    )}
+                  </div>
+                  <div className="relative">
+                    <KeyRound className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[#8a8f8a]" />
+                    <input
+                      type="password"
+                      value={gmailAppPasswordInput}
+                      onChange={(e) => setGmailAppPasswordInput(e.target.value)}
+                      placeholder={
+                        mailConfig?.hasGmailAppPassword
+                          ? "Để trống nếu giữ nguyên mật khẩu đã lưu"
+                          : "Dán mã 16 ký tự (có dấu cách cũng được)..."
+                      }
+                      className="w-full rounded-xl border border-[#ddd9d0] py-2 pr-3 pl-9 text-sm outline-none focus:border-[#1b5e3f]"
+                    />
+                  </div>
+                </div>
+
+                <details className="pt-1 text-xs text-[#565b56]">
+                  <summary className="cursor-pointer font-semibold text-[#1b5e3f]">
+                    Hoặc dùng Resend API Key (nếu có)
+                  </summary>
+                  <div className="mt-2">
+                    <input
+                      type="password"
+                      value={resendApiKeyInput}
+                      onChange={(e) => setResendApiKeyInput(e.target.value)}
+                      placeholder={
+                        mailConfig?.hasResendKey
+                          ? `Đã lưu (${mailConfig.resendMask})`
+                          : "re_xxxxxxxxxxxx"
+                      }
+                      className="w-full rounded-xl border border-[#ddd9d0] px-3 py-2 text-xs outline-none focus:border-[#1b5e3f]"
+                    />
+                  </div>
+                </details>
+
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={savingMail || testingEmail}
+                    onClick={() => void handleSaveMailConfig(true)}
+                    className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-[#1b5e3f] px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-[#154a32] disabled:opacity-60"
+                  >
+                    <Send className="h-4 w-4" />
+                    {savingMail || testingEmail
+                      ? "Đang lưu & gửi thử..."
+                      : "Lưu & Gửi email thử ngay"}
+                  </button>
+                  {emailReady && (
+                    <button
+                      type="button"
+                      disabled={testingEmail}
+                      onClick={() => void handleSendServerTestEmail()}
+                      className="rounded-xl border border-[#1b5e3f] bg-white px-4 py-2.5 text-xs font-semibold text-[#1b5e3f] hover:bg-[#eef7f2]"
+                    >
+                      Gửi thử lại
+                    </button>
+                  )}
+                </div>
+              </div>
 
               {testEmailNotice && (
-                <div className="rounded-xl border border-[#cde3d7] bg-white p-3.5 text-xs leading-relaxed text-[#154a32]">
-                  {testEmailNotice}
+                <div
+                  className={`rounded-xl border p-3.5 text-xs leading-relaxed ${
+                    testEmailNotice.ok
+                      ? "border-emerald-200 bg-emerald-50 text-emerald-900"
+                      : "border-red-200 bg-red-50 text-red-800"
+                  }`}
+                >
+                  {testEmailNotice.text}
                 </div>
               )}
-
-              <div className="rounded-xl bg-white/75 p-4 text-[11px] leading-relaxed text-[#565b56]">
-                <strong className="text-[#181a18]">
-                  Nâng cấp tùy chọn (gửi ngầm từ server):
-                </strong>{" "}
-                Nếu sau này muốn gửi email HTML hoàn toàn từ máy chủ Vercel, chỉ
-                cần thêm biến môi trường{" "}
-                <code className="rounded bg-stone-100 px-1 py-0.5">
-                  RESEND_API_KEY
-                </code>{" "}
-                hoặc{" "}
-                <code className="rounded bg-stone-100 px-1 py-0.5">
-                  SMTP_USER
-                </code>{" "}
-                +{" "}
-                <code className="rounded bg-stone-100 px-1 py-0.5">
-                  GMAIL_APP_PASSWORD
-                </code>{" "}
-                trong Vercel Project Settings — hệ thống sẽ tự động nhận diện.
-              </div>
             </div>
           </div>
         )}

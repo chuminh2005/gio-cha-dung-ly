@@ -89,80 +89,6 @@ export function CartCheckoutDrawer({
     }
   }
 
-  async function dispatchFormSubmitNotification(
-    order: Order,
-    targetEmail: string
-  ) {
-    const itemsText = order.items
-      .map(
-        (i, idx) =>
-          `${idx + 1}. ${i.productName}${i.variant ? ` (${i.variant})` : ""} — ${formatKg(i.weightKg)} x ${formatVnd(i.pricePerKg)}/kg = ${formatVnd(i.lineTotal)}`
-      )
-      .join(" | ");
-
-    try {
-      const res = await fetch(
-        `https://formsubmit.co/ajax/${encodeURIComponent(targetEmail)}`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Accept: "application/json",
-          },
-          body: JSON.stringify({
-            _subject: `[Giò Chả Dũng Lý] Đơn mới #${order.code} — ${order.customerName} (${formatVnd(order.subtotal)})`,
-            _template: "table",
-            _captcha: "false",
-            "Mã đơn hàng": order.code,
-            "Khách hàng": order.customerName,
-            "Số điện thoại": order.customerPhone,
-            "Hình thức giao":
-              DELIVERY_LABELS[order.deliveryMethod] || order.deliveryMethod,
-            "Địa chỉ nhận hàng": order.address,
-            "Thời gian nhận": order.preferredTime,
-            "Đóng gói": PACKAGING_LABELS[order.packaging] || order.packaging,
-            "Chi tiết món": itemsText,
-            "Tổng khối lượng": formatKg(order.totalWeightKg),
-            "Tổng tạm tính": formatVnd(order.subtotal),
-            "Ghi chú": order.note || "Không có",
-          }),
-        }
-      );
-
-      const data = await res.json().catch(() => ({}));
-      const msg = String(data.message || "");
-      let nextStatus: EmailStatus = "sent";
-      if (!res.ok || data.success === "false" || data.success === false) {
-        nextStatus = /activat/i.test(msg) ? "needs_activation" : "failed";
-      } else if (/activat/i.test(msg)) {
-        nextStatus = "needs_activation";
-      }
-
-      setEmailStatus(nextStatus);
-
-      await fetch(`/api/orders/${encodeURIComponent(order.code)}/email-status`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          customerPhone: order.customerPhone,
-          status: nextStatus,
-          error: nextStatus === "failed" ? msg : undefined,
-        }),
-      }).catch(() => {});
-    } catch {
-      setEmailStatus("failed");
-      await fetch(`/api/orders/${encodeURIComponent(order.code)}/email-status`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          customerPhone: order.customerPhone,
-          status: "failed",
-          error: "Client FormSubmit network error",
-        }),
-      }).catch(() => {});
-    }
-  }
-
   async function handleSubmitOrder(e: React.FormEvent) {
     e.preventDefault();
     setErrorMsg(null);
@@ -202,13 +128,6 @@ export function CartCheckoutDrawer({
       setEmailStatus(data.email?.status || "sent");
       onClearCart();
       setStep("success");
-
-      if (
-        data.email?.channel === "formsubmit" &&
-        data.email?.targetEmail
-      ) {
-        void dispatchFormSubmitNotification(order, data.email.targetEmail);
-      }
     } catch {
       setErrorMsg("Mất kết nối mạng. Vui lòng thử lại hoặc gọi trực tiếp.");
     } finally {
@@ -622,23 +541,11 @@ export function CartCheckoutDrawer({
                       <strong>{settings.notificationEmail}</strong>).
                     </span>
                   )}
-                  {emailStatus === "pending_client" && (
+                  {emailStatus !== "sent" && (
                     <span>
-                      Đang gửi thông báo đơn hàng tới email của quán...
-                    </span>
-                  )}
-                  {emailStatus === "needs_activation" && (
-                    <span>
-                      Đơn hàng đã lưu an toàn vào hệ thống quản lý. (Chủ quán
-                      chỉ cần bấm xác nhận 1 lần trong hộp thư{" "}
-                      <strong>{settings.notificationEmail}</strong> để kích hoạt
-                      nhận email tự động).
-                    </span>
-                  )}
-                  {emailStatus === "failed" && (
-                    <span>
-                      Đơn hàng đã lưu an toàn vào hệ thống của quán. Bạn có thể
-                      bấm gửi thêm qua Zalo hoặc gọi điện để được xác nhận ngay.
+                      Đơn hàng đã lưu an toàn vào hệ thống quản lý của quán. Bạn
+                      có thể bấm gửi thêm qua Zalo hoặc gọi điện để được xác
+                      nhận nhanh nhất.
                     </span>
                   )}
                 </div>

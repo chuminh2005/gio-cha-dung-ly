@@ -12,10 +12,14 @@ export async function GET() {
   }
 
   const settings = await getSettings();
+  const emailChannel = await getConfiguredServerEmailChannel(
+    settings.notificationEmail
+  );
+
   return NextResponse.json({
     settings,
     storageMode: getStorageMode(),
-    emailChannel: getConfiguredServerEmailChannel(),
+    emailChannel,
   });
 }
 

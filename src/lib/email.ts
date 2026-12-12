@@ -6,6 +6,7 @@ import {
   formatKg,
   formatVnd,
 } from "./format";
+import { getMailSecrets } from "./storage";
 import type { EmailChannel, EmailStatus, Order } from "./types";
 
 export interface EmailSendResult {
@@ -13,6 +14,15 @@ export interface EmailSendResult {
   channel: EmailChannel;
   targetEmail: string;
   error?: string;
+}
+
+export interface ResolvedMailCredentials {
+  provider: "smtp" | "resend" | "none";
+  smtpUser?: string;
+  smtpPass?: string;
+  resendApiKey?: string;
+  resendFromEmail?: string;
+  source: "env" | "admin-config" | "none";
 }
 
 function escapeHtml(value: string): string {
@@ -115,38 +125,137 @@ function buildOrderHtmlEmail(order: Order, siteUrl: string): string {
   </div>`;
 }
 
-export function getConfiguredServerEmailChannel(): "resend" | "smtp" | "formsubmit" {
-  if (process.env.RESEND_API_KEY) return "resend";
-  if (process.env.SMTP_USER && (process.env.SMTP_PASS || process.env.GMAIL_APP_PASSWORD)) {
-    return "smtp";
+export async function resolveMailCredentials(
+  fallbackEmail?: string
+): Promise<ResolvedMailCredentials> {
+  const stored = await getMailSecrets();
+
+  // 1. Check Gmail/SMTP from admin config or env
+  const envSmtpPass = (
+    process.env.GMAIL_APP_PASSWORD ||
+    process.env.SMTP_PASS ||
+    ""
+  ).replace(/\s+/g, "");
+  const envSmtpUser = (
+    process.env.SMTP_USER ||
+    process.env.NOTIFICATION_EMAIL ||
+    fallbackEmail ||
+    ""
+  ).trim();
+
+  const storedSmtpPass = (stored.gmailAppPassword || "").replace(/\s+/g, "");
+  const storedSmtpUser = (
+    stored.smtpUser ||
+    fallbackEmail ||
+    process.env.NOTIFICATION_EMAIL ||
+    ""
+  ).trim();
+
+  if (storedSmtpPass && storedSmtpUser) {
+    return {
+      provider: "smtp",
+      smtpUser: storedSmtpUser,
+      smtpPass: storedSmtpPass,
+      source: "admin-config",
+    };
   }
-  return "formsubmit";
+  if (envSmtpPass && envSmtpUser) {
+    return {
+      provider: "smtp",
+      smtpUser: envSmtpUser,
+      smtpPass: envSmtpPass,
+      source: "env",
+    };
+  }
+
+  // 2. Check Resend API key from admin config or env
+  const storedResend = (stored.resendApiKey || "").trim();
+  if (storedResend) {
+    return {
+      provider: "resend",
+      resendApiKey: storedResend,
+      resendFromEmail:
+        stored.resendFromEmail || "Giò Chả Dũng Lý <onboarding@resend.dev>",
+      source: "admin-config",
+    };
+  }
+
+  const envResend = (process.env.RESEND_API_KEY || "").trim();
+  if (envResend) {
+    return {
+      provider: "resend",
+      resendApiKey: envResend,
+      resendFromEmail:
+        process.env.RESEND_FROM_EMAIL ||
+        "Giò Chả Dũng Lý <onboarding@resend.dev>",
+      source: "env",
+    };
+  }
+
+  return { provider: "none", source: "none" };
 }
 
-export async function sendOrderEmailFromServer(
-  order: Order,
-  targetEmail: string,
-  siteUrl: string
-): Promise<EmailSendResult> {
-  const subject = `[Giò Chả Dũng Lý] Đơn mới #${order.code} — ${order.customerName} (${formatVnd(order.subtotal)})`;
-  const html = buildOrderHtmlEmail(order, siteUrl);
-  const text = buildOrderPlainSummary(order);
+export async function getConfiguredServerEmailChannel(
+  fallbackEmail?: string
+): Promise<"resend" | "smtp" | "none"> {
+  const creds = await resolveMailCredentials(fallbackEmail);
+  return creds.provider;
+}
 
-  // 1. Resend API (preferred if configured)
-  if (process.env.RESEND_API_KEY) {
+async function sendRawEmail(params: {
+  creds: ResolvedMailCredentials;
+  to: string;
+  subject: string;
+  html: string;
+  text: string;
+}): Promise<EmailSendResult> {
+  const { creds, to, subject, html, text } = params;
+
+  if (creds.provider === "smtp" && creds.smtpUser && creds.smtpPass) {
     try {
-      const from =
-        process.env.RESEND_FROM_EMAIL ||
-        "Giò Chả Dũng Lý <onboarding@resend.dev>";
+      const port = Number(process.env.SMTP_PORT || 465);
+      const transporter = nodemailer.createTransport({
+        host: process.env.SMTP_HOST || "smtp.gmail.com",
+        port,
+        secure: port === 465,
+        auth: {
+          user: creds.smtpUser,
+          pass: creds.smtpPass,
+        },
+      });
+      await transporter.sendMail({
+        from: `"Giò Chả Dũng Lý" <${creds.smtpUser}>`,
+        to,
+        subject,
+        text,
+        html,
+      });
+      return { status: "sent", channel: "smtp", targetEmail: to };
+    } catch (err) {
+      return {
+        status: "failed",
+        channel: "smtp",
+        targetEmail: to,
+        error:
+          err instanceof Error
+            ? err.message
+            : "Gửi qua Gmail SMTP thất bại. Kiểm tra lại Mật khẩu ứng dụng 16 ký tự.",
+      };
+    }
+  }
+
+  if (creds.provider === "resend" && creds.resendApiKey) {
+    try {
       const res = await fetch("https://api.resend.com/emails", {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+          Authorization: `Bearer ${creds.resendApiKey}`,
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          from,
-          to: [targetEmail],
+          from:
+            creds.resendFromEmail || "Giò Chả Dũng Lý <onboarding@resend.dev>",
+          to: [to],
           subject,
           html,
           text,
@@ -157,57 +266,68 @@ export async function sendOrderEmailFromServer(
         return {
           status: "failed",
           channel: "resend",
-          targetEmail,
+          targetEmail: to,
           error: `Resend HTTP ${res.status}: ${errBody.slice(0, 180)}`,
         };
       }
-      return { status: "sent", channel: "resend", targetEmail };
+      return { status: "sent", channel: "resend", targetEmail: to };
     } catch (err) {
       return {
         status: "failed",
         channel: "resend",
-        targetEmail,
+        targetEmail: to,
         error: err instanceof Error ? err.message : "Resend request failed",
       };
     }
   }
 
-  // 2. Gmail / Custom SMTP via Nodemailer (if configured)
-  const smtpUser = process.env.SMTP_USER;
-  const smtpPass = process.env.SMTP_PASS || process.env.GMAIL_APP_PASSWORD;
-  if (smtpUser && smtpPass) {
-    try {
-      const transporter = nodemailer.createTransport({
-        host: process.env.SMTP_HOST || "smtp.gmail.com",
-        port: Number(process.env.SMTP_PORT || 465),
-        secure: Number(process.env.SMTP_PORT || 465) === 465,
-        auth: {
-          user: smtpUser,
-          pass: smtpPass,
-        },
-      });
-      await transporter.sendMail({
-        from: `"Giò Chả Dũng Lý" <${smtpUser}>`,
-        to: targetEmail,
-        subject,
-        text,
-        html,
-      });
-      return { status: "sent", channel: "smtp", targetEmail };
-    } catch (err) {
-      return {
-        status: "failed",
-        channel: "smtp",
-        targetEmail,
-        error: err instanceof Error ? err.message : "SMTP send failed",
-      };
-    }
-  }
-
-  // 3. No server-side mail key configured yet → delegate to browser FormSubmit AJAX
   return {
-    status: "pending_client",
-    channel: "formsubmit",
-    targetEmail,
+    status: "needs_activation",
+    channel: "none",
+    targetEmail: to,
+    error:
+      "Chưa cấu hình Mật khẩu ứng dụng Gmail hoặc Resend API Key trong trang Quản trị (/admin → Cài đặt quán & Email).",
   };
+}
+
+export async function sendOrderEmailFromServer(
+  order: Order,
+  targetEmail: string,
+  siteUrl: string
+): Promise<EmailSendResult> {
+  const creds = await resolveMailCredentials(targetEmail);
+  const subject = `[Giò Chả Dũng Lý] Đơn mới #${order.code} — ${order.customerName} (${formatVnd(order.subtotal)})`;
+  const html = buildOrderHtmlEmail(order, siteUrl);
+  const text = buildOrderPlainSummary(order);
+
+  return sendRawEmail({ creds, to: targetEmail, subject, html, text });
+}
+
+export async function sendTestEmailFromServer(
+  targetEmail: string,
+  siteUrl: string
+): Promise<EmailSendResult> {
+  const creds = await resolveMailCredentials(targetEmail);
+  const nowStr = formatDateTimeVi(new Date().toISOString());
+  const subject = `[Giò Chả Dũng Lý] Kiểm tra email thành công (${nowStr})`;
+  const html = `
+  <div style="font-family:Segoe UI,Arial,sans-serif;background:#faf9f6;padding:24px;color:#1c1917;">
+    <div style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #e7e5e4;border-radius:16px;overflow:hidden;">
+      <div style="background:#1b5e3f;color:#ffffff;padding:20px 24px;">
+        <div style="font-size:12px;letter-spacing:1px;text-transform:uppercase;opacity:0.85;">Giò Chả Dũng Lý</div>
+        <h1 style="margin:6px 0 0;font-size:20px;">Kết nối thông báo Email thành công!</h1>
+      </div>
+      <div style="padding:24px;font-size:14px;line-height:1.6;">
+        <p style="margin:0 0 12px;">Xin chào, hệ thống email tự động của website <strong>Giò Chả Dũng Lý</strong> đã hoạt động ổn định.</p>
+        <p style="margin:0 0 16px;">Từ bây giờ, mỗi khi có khách đặt Giò bò, Giò lợn, Giò thủ hoặc Chả mọc trên web, bạn sẽ nhận ngay email chi tiết đơn hàng tại hộp thư <strong>${escapeHtml(targetEmail)}</strong>.</p>
+        <div style="font-size:12px;color:#57534e;margin-bottom:20px;">Thời gian kiểm tra: ${escapeHtml(nowStr)}</div>
+        <a href="${escapeHtml(siteUrl)}/admin" style="display:inline-block;background:#1b5e3f;color:#ffffff;padding:10px 20px;border-radius:10px;text-decoration:none;font-weight:600;font-size:13px;">
+          Mở trang quản lý đơn hàng
+        </a>
+      </div>
+    </div>
+  </div>`;
+  const text = `Ket noi thong bao email website Gio Cha Dung Ly thanh cong luc ${nowStr}. Quan ly don hang: ${siteUrl}/admin`;
+
+  return sendRawEmail({ creds, to: targetEmail, subject, html, text });
 }
