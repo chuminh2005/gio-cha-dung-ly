@@ -1,0 +1,43 @@
+@import "tailwindcss";
+
+@theme inline {
+  --font-sans: var(--font-be-vietnam), "Be Vietnam Pro", system-ui, -apple-system, sans-serif;
+  --font-serif: var(--font-lora), "Lora", Georgia, serif;
+
+  --color-brand-50: #eef7f2;
+  --color-brand-100: #d5ece0;
+  --color-brand-200: #add9c3;
+  --color-brand-600: #1f6f4a;
+  --color-brand-700: #1b5e3f;
+  --color-brand-800: #154a32;
+  --color-brand-900: #103b28;
+
+  --color-accent-50: #fdf3ee;
+  --color-accent-600: #b84a27;
+  --color-accent-700: #9a3c1f;
+
+  --color-canvas: #faf9f6;
+  --color-surface: #ffffff;
+  --color-ink: #181a18;
+  --color-muted: #565b56;
+  --color-line: #e9e6df;
+}
+
+html {
+  scroll-behavior: smooth;
+  background-color: #faf9f6;
+  color: #181a18;
+}
+
+body {
+  font-family: var(--font-sans);
+  background-color: #faf9f6;
+  color: #181a18;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+::selection {
+  background-color: #d5ece0;
+  color: #103b28;
+}
